@@ -1,0 +1,13 @@
+# Simulation Output Files
+*.vvp
+*.vcd
+*.log
+
+# System and Editor Files
+.DS_Store
+Thumbs.db
+.vscode/
+
+# Temporary/Backup Files
+*~
+*.bak
