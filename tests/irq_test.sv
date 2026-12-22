@@ -8,10 +8,7 @@ class irq_test extends apb_base_test;
 
     task run_phase(uvm_phase phase);
         apb_irq_seq seq = apb_irq_seq::type_id::create("seq");
-        
-        phase.raise_objection(this);
-        seq.start(env.agent.sequencer); 
-        phase.drop_objection(this);
+        run_seq(phase, seq);
     endtask
 
 endclass

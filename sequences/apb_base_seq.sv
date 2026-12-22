@@ -2,42 +2,45 @@ class apb_base_seq extends uvm_sequence #(apb_seq_item);
 
     `uvm_object_utils(apb_base_seq)
 
-    //constructor
+    bit last_slverr;
+
     function new(string name = "apb_base_seq");
         super.new(name);
     endfunction
 
-    //task body 
-    virtual task body();
-        `uvm_info("BASE_SEQ", "Executing base sequence (No operations)", UVM_LOW)
-    endtask
-
-    //high level api: write register
-    virtual task write_reg(input bit [31:0] addr, input bit [31:0] data, input bit [3:0] strb = 4'b1111);
+    task write_reg(bit [7:0] addr, bit [31:0] data,
+                   bit [3:0] strb = 4'b1111, bit [2:0] prot = 3'b001);
         apb_seq_item req = apb_seq_item::type_id::create("req");
-        
         start_item(req);
-        // We bypass randomize() here because we are explicitly targeting a register
         req.addr     = addr;
         req.data     = data;
         req.is_write = 1'b1;
         req.strb     = strb;
-        req.prot     = 3'b001; // Privileged, Secure by default
+        req.prot     = prot;
         finish_item(req);
+        last_slverr  = req.slverr;
     endtask
 
-    //high level api: read register
-    virtual task read_reg(input bit [31:0] addr, output bit [31:0] data);
+    task read_reg(bit [7:0] addr, output bit [31:0] data, input bit [2:0] prot = 3'b001);
         apb_seq_item req = apb_seq_item::type_id::create("req");
-        
         start_item(req);
         req.addr     = addr;
         req.is_write = 1'b0;
         req.strb     = 4'b0000;
-        req.prot     = 3'b001;
+        req.prot     = prot;
         finish_item(req);
-        
-        // Extract the read data from the transaction after the driver completes it
-        data = req.data;
-    endtask 
+        data         = req.data;
+        last_slverr  = req.slverr;
+    endtask
+
+    //read and compare
+    task check_reg(bit [7:0] addr, bit [31:0] expected, string what);
+        bit [31:0] data;
+        read_reg(addr, data);
+        if (data !== expected)
+            `uvm_error("CHECK", $sformatf("%s: addr 0x%02h expected 0x%08h, got 0x%08h", what, addr, expected, data))
+        else
+            `uvm_info("CHECK", $sformatf("%s: OK (0x%08h)", what, data), UVM_LOW)
+    endtask
+
 endclass
