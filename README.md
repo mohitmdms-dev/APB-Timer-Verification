@@ -132,17 +132,6 @@ PASS: CFG lock is sticky
 *** ALL CHECKS PASSED ***
 ```
 
-UVM regression (Verilator 5.054, UVM 2017):
-
-| Test | Transfers checked | Mismatches | Coverage | Result |
-|---|---|---|---|---|
-| register_test | 13 | 0 | 53.3% | PASS |
-| timer_test | 11 | 0 | 53.3% | PASS |
-| reset_test | 7 | 0 | 50.0% | PASS |
-| error_test | 14 | 0 | 78.3% | PASS |
-| irq_test | 16 | 0 | 55.0% | PASS |
-| random_test | 170 | 0 | 85.0% | PASS |
-
 ---
 
 ## Future Work
@@ -156,4 +145,3 @@ UVM regression (Verilator 5.054, UVM 2017):
 
 - SystemVerilog, UVM
 - Icarus Verilog, GTKWave
-- Verilator (UVM simulation)
