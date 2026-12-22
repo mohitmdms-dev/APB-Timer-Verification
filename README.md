@@ -2,7 +2,7 @@
 
 This project implements a parameterizable APB4 Timer/PWM peripheral in SystemVerilog. I built this project to get hands-on experience with RTL design and later use it as a DUT for learning SystemVerilog and UVM based verification.
 
-The RTL is complete and I'm currently developing the UVM verification environment.
+The design is verified with a self-checking directed testbench and a UVM environment (6 tests, scoreboard, functional coverage).
 
 ---
 
@@ -37,7 +37,7 @@ The RTL is complete and I'm currently developing the UVM verification environmen
 | 0x1C | SCRATCH | RW | General purpose register |
 | 0x20 | PRESCALER | RW | Clock divider |
 | 0x24 | CFG | RW/WP | Protected configuration register |
-| 0x28 | ERR_CAPTURE | RC | Stores information about the latest bus error |
+| 0x28 | ERR_CAPTURE | RC | Stores information about the first bus error (cleared on read) |
 
 ---
 
@@ -58,24 +58,20 @@ tests/
 
 - `rtl/` contains the APB4 peripheral.
 - `tb/` contains a simple directed testbench.
-- The remaining folders are for the UVM environment which is currently under development.
+- The remaining folders hold the UVM environment. `tb/apb_pkg.sv` includes every class in compile order.
 
 ---
 
 ## Simple Testbench
 
-Before starting the UVM environment, I wrote a simple SystemVerilog testbench to verify the basic functionality of the RTL.
+`tb/tb_simple.sv` is a self-checking directed testbench (Icarus Verilog). It checks:
 
-The testbench currently checks:
+- Reset values and register write/read-back
+- PWM duty cycle for several PERIOD/COMPARE values
+- Unaligned write is ignored and logged in ERR_CAPTURE
+- CFG lock bit is sticky
 
-- Reset behavior
-- APB write transactions
-- Register programming
-- Random PERIOD and COMPARE values
-- Invalid address access
-- Basic timer operation
-
-Simulation is done using **Icarus Verilog** and the waveforms are viewed in **GTKWave**.
+It prints PASS/FAIL per check and a final summary.
 
 ---
 
@@ -83,52 +79,44 @@ Simulation is done using **Icarus Verilog** and the waveforms are viewed in **GT
 
 ![GTKWave Result](docs/gtkwave_simple.png)
 
-The waveform above shows successful APB write transactions to the PERIOD, COMPARE and CONTROL registers. After enabling the timer, the programmed values can be seen inside the DUT, confirming that the APB interface is working as expected.
+---
+
+## UVM Environment
+
+| Component | Role |
+|---|---|
+| `apb_seq_item` | One APB transfer, with constraints (aligned, mostly valid addresses, privileged+secure by default) |
+| `apb_driver` | Drives SETUP/ACCESS phases through a clocking block, waits on PREADY |
+| `apb_monitor` | Publishes every completed transfer (PSEL & PENABLE & PREADY) |
+| `apb_scoreboard` | Predicts PSLVERR for every transfer and checks read-back of software-owned registers against a shadow copy |
+| `apb_coverage` | Direction, address, PPROT, error, and direction x error cross |
+
+| Test | What it checks |
+|---|---|
+| `register_test` | Reset values, write/read, PSTRB, PERIOD clamp, read-only COUNTER |
+| `timer_test` | One-shot auto-disable, continuous counting, PWM mode |
+| `reset_test` | SOFT_RST restarts the counter and self-clears |
+| `error_test` | Unaligned, out-of-range, privilege and security errors; ERR_CAPTURE; CFG lock |
+| `irq_test` | Interrupt flags, STATUS.irq, W1C clear |
+| `random_test` | 50-200 constrained-random transfers checked by the scoreboard |
 
 ---
 
 ## Running the Simulation
 
-Compile
-
 ```bash
-iverilog -g2012 \
--o simple_sim.vvp \
-rtl/apb_slave.sv \
-tb/tb_simple.sv
+cd sim
+make simple                 # directed testbench on Icarus Verilog
+make TEST=error_test        # one UVM test on Questa
+make regress                # all UVM tests on Questa
 ```
 
-Run
-
-```bash
-vvp simple_sim.vvp
-```
-
-Open waveform
-
-```bash
-gtkwave simple_waves.vcd
-```
+Open waveform: `gtkwave simple_waves.vcd`
 
 ---
 
 ## Tools Used
 
-- SystemVerilog
-- Icarus Verilog
-- GTKWave
-- VS Code
-
----
-
-## Work in Progress
-
-I'm currently building a complete UVM testbench for this design, including:
-
-- APB agent
-- Driver
-- Monitor
-- Sequences
-- Scoreboard
-- Functional coverage
-- Constrained random testing
+- SystemVerilog, UVM
+- Icarus Verilog, GTKWave
+- Questa (UVM)

@@ -2,110 +2,115 @@
 
 module tb_simple;
 
-    logic PCLK, PRESETn;
-    
+    logic        PCLK, PRESETn;
+    logic        PSEL, PENABLE, PWRITE;
+    logic [7:0]  PADDR;
+    logic [31:0] PWDATA;
+    logic [3:0]  PSTRB;
+    logic [2:0]  PPROT;
+    logic [31:0] PRDATA;
+    logic        PREADY, PSLVERR;
+
+    logic [1:0]  hw_irq_in = 2'b00;
+    logic        irq, overflow, compare_match, pwm_out;
+
+    int errors = 0;
+
     initial begin
         PCLK = 0;
         forever #5 PCLK = ~PCLK;
     end
 
-    logic        PSEL;
-    logic        PENABLE;
-    logic        PWRITE;
-    logic [7:0]  PADDR;
-    logic [31:0] PWDATA;
-    logic [3:0]  PSTRB;
-    logic [2:0]  PPROT;
-    
-    logic [31:0] PRDATA;
-    logic        PREADY;
-    logic        PSLVERR;
+    apb_slave #(.DATA_WIDTH(32), .ADDR_WIDTH(8), .WAIT_STATES(1)) dut (.*);
 
-    logic [1:0]  hw_irq_in = 2'b00;
-    logic        irq;
-    logic        overflow;
-    logic        compare_match;
-    logic        pwm_out;
-
-    apb_slave #(
-        .DATA_WIDTH(32),
-        .ADDR_WIDTH(8),
-        .WAIT_STATES(0)
-    ) dut (
-        .PCLK(PCLK),
-        .PRESETn(PRESETn),
-        .PSEL(PSEL),
-        .PENABLE(PENABLE),
-        .PWRITE(PWRITE),
-        .PADDR(PADDR),
-        .PWDATA(PWDATA),
-        .PSTRB(PSTRB),
-        .PPROT(PPROT),
-        .PRDATA(PRDATA),
-        .PREADY(PREADY),
-        .PSLVERR(PSLVERR),
-        .hw_irq_in(hw_irq_in),
-        .irq(irq),
-        .overflow(overflow),
-        .compare_match(compare_match),
-        .pwm_out(pwm_out)
-    );
-
-    task apb_write(input logic [7:0] addr, input logic [31:0] data);
+    // APB tasks
+    task apb_write(input logic [7:0] addr, input logic [31:0] data,
+                   input logic [2:0] prot = 3'b001);
         @(posedge PCLK);
-        PSEL    = 1'b1;
-        PWRITE  = 1'b1;
-        PADDR   = addr;
-        PWDATA  = data;
-        PSTRB   = 4'hF;
-        PENABLE = 1'b0;
-        
+        PSEL <= 1; PENABLE <= 0; PWRITE <= 1;           // SETUP
+        PADDR <= addr; PWDATA <= data; PSTRB <= 4'hF; PPROT <= prot;
         @(posedge PCLK);
-        PENABLE = 1'b1;
-        
-        wait(PREADY == 1'b1);
-        
+        PENABLE <= 1;                                   // ACCESS
         @(posedge PCLK);
-        PSEL    = 1'b0;
-        PENABLE = 1'b0;
+        while (!PREADY) @(posedge PCLK);                // wait states
+        PSEL <= 0; PENABLE <= 0;
     endtask
 
-    int expected_period, expected_compare;
-    
-    task check_pwm(input int period, input int compare);
-        $display("[%0t] Scoreboard: Monitoring PWM for P=%0d, C=%0d", $time, period, compare);
+    task apb_read(input logic [7:0] addr, output logic [31:0] data);
+        @(posedge PCLK);
+        PSEL <= 1; PENABLE <= 0; PWRITE <= 0;
+        PADDR <= addr; PSTRB <= 4'h0; PPROT <= 3'b001;
+        @(posedge PCLK);
+        PENABLE <= 1;
+        @(posedge PCLK);
+        while (!PREADY) @(posedge PCLK);
+        data = PRDATA;
+        PSEL <= 0; PENABLE <= 0;
     endtask
 
-    task run_random_test(int num_tests);
-        int rand_p, rand_c;
-        repeat(num_tests) begin
-            rand_p = $urandom_range(50, 200);
-            rand_c = $urandom_range(10, rand_p - 1);
-            
-            $display("[%0t] Generator: Injecting P=%0d, C=%0d", $time, rand_p, rand_c);
-            
-            apb_write(8'h08, rand_p);
-            apb_write(8'h0C, rand_c);
-            apb_write(8'h00, 32'd1);
-            
-            check_pwm(rand_p, rand_c);
-            
-            #500;
+    task check(input logic [7:0] addr, input logic [31:0] exp, input string what);
+        logic [31:0] d;
+        apb_read(addr, d);
+        if (d !== exp) begin
+            $display("FAIL: %s  expected 0x%08h got 0x%08h", what, exp, d);
+            errors++;
         end
+        else
+            $display("PASS: %s", what);
     endtask
 
+    // PWM check: pwm_out should be high for COMPARE cycles every PERIOD+1 cycles
+    task check_pwm(input int period, input int compare);
+        int high;
+        high = 0;
+        apb_write(8'h08, period);
+        apb_write(8'h0C, compare);
+        apb_write(8'h00, 32'h5);                        // ENABLE, MODE=PWM
+        repeat (2*(period+1)) @(posedge PCLK);          // settle
+        repeat (period+1) begin                         // measure one period
+            @(posedge PCLK);
+            if (pwm_out) high++;
+        end
+        apb_write(8'h00, 32'h0);
+        if (high != compare) begin
+            $display("FAIL: PWM P=%0d C=%0d  high=%0d cycles, expected %0d", period, compare, high, compare);
+            errors++;
+        end
+        else
+            $display("PASS: PWM P=%0d C=%0d  duty %0d/%0d", period, compare, high, period+1);
+    endtask
+
+    // Test
     initial begin
         $dumpfile("simple_waves.vcd");
         $dumpvars(0, tb_simple);
 
-        PRESETn = 0; #20 PRESETn = 1;
+        PSEL = 0; PENABLE = 0; PWRITE = 0; PADDR = 0; PWDATA = 0; PSTRB = 0; PPROT = 0;
+        PRESETn = 0;
+        repeat (3) @(posedge PCLK);
+        PRESETn <= 1;
 
-        run_random_test(10);
+        // Registers
+        check(8'h08, 32'd100, "PERIOD reset value");
+        apb_write(8'h1C, 32'hDEADBEEF);
+        check(8'h1C, 32'hDEADBEEF, "SCRATCH write/read");
 
-        $display("[%0t] Injecting Invalid Address Access...", $time);
-        apb_write(8'hFF, 32'hDEADBEEF); 
+        // PWM at several duty cycles
+        check_pwm(9, 3);
+        check_pwm(9, 7);
+        check_pwm(19, 10);
 
-        #100 $finish;
+        // Errors
+        apb_write(8'h1D, 32'h12345678);                 // unaligned
+        check(8'h1C, 32'hDEADBEEF, "Unaligned write ignored");
+        check(8'h28, 32'h8000011D, "ERR_CAPTURE = unaligned 0x1D");
+        apb_write(8'h24, 32'h000100AB);                 // CFG + lock
+        apb_write(8'h24, 32'h00000000);
+        check(8'h24, 32'h000100AB, "CFG lock is sticky");
+
+        if (errors == 0) $display("\n*** ALL CHECKS PASSED ***");
+        else             $display("\n*** %0d CHECK(S) FAILED ***", errors);
+        $finish;
     end
 
 endmodule

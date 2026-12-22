@@ -8,15 +8,7 @@ class error_test extends apb_base_test;
 
     task run_phase(uvm_phase phase);
         apb_error_seq seq = apb_error_seq::type_id::create("seq");
-        
-        // Raise objection to prevent simulation from ending prematurely
-        phase.raise_objection(this);
-        
-        // Execute the sequence
-        seq.start(env.agent.sequencer); 
-        
-        // Drop objection to allow simulation to terminate
-        phase.drop_objection(this);
+        run_seq(phase, seq);
     endtask
 
 endclass

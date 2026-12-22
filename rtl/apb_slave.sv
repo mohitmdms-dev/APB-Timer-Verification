@@ -32,7 +32,7 @@
 //  8   0x20   PRESCALER_REG    RW      Clock divider [7:0] (Bytes 1-3 ignored).
 //                                      *Note: A value of 0 means tick every clock.
 //  9   0x24   CFG_REG          RW/WP   Locked config, privileged+secure only
-// 10   0x28   ERR_CAPTURE      RC      Last bus-error info, read-clears
+// 10   0x28   ERR_CAPTURE      RC      First bus-error info, read-clears
 //------------------------------------------------------------------------------
 
 
@@ -97,6 +97,8 @@ localparam logic [1:0] MODE_PWM        = 2'b10;
 
 logic write_en;
 logic read_en;
+logic wr_ok;
+logic rd_ok;
 logic addr_valid;
 logic unaligned;
 logic [ADDR_WIDTH-BYTE_OFFSET-1:0] reg_index;
@@ -214,9 +216,12 @@ function automatic logic [DATA_WIDTH-1:0] apply_strobe (
     assign PSLVERR = PSEL && PENABLE && PREADY &&
                      (!addr_valid || unaligned || priv_violation || sec_violation);
 
+    assign wr_ok = write_en && !PSLVERR;
+    assign rd_ok = read_en  && !PSLVERR;
+
     always_comb begin
         PRDATA = '0;
-        if (read_en) begin
+        if (rd_ok) begin
             unique case (reg_index)
                 REG_CONTROL     : PRDATA = control_reg;
                 REG_STATUS      : PRDATA = status_comb;
@@ -240,7 +245,7 @@ function automatic logic [DATA_WIDTH-1:0] apply_strobe (
         control_next = control_reg;
         control_next[CTRL_SOFT_RST] = 1'b0; 
 
-        if (write_en && addr_valid && (reg_index == REG_CONTROL)) begin
+        if (wr_ok && (reg_index == REG_CONTROL)) begin
             temp_control = apply_strobe(control_reg, PWDATA, PSTRB);
             control_next = temp_control;
             if (PSTRB[0] && PWDATA[CTRL_SOFT_RST])
@@ -262,12 +267,9 @@ function automatic logic [DATA_WIDTH-1:0] apply_strobe (
         logic [DATA_WIDTH-1:0] temp_cfg;
         cfg_next = cfg_reg;
         
-        if (write_en && addr_valid && (reg_index == REG_CFG) && privileged && secure) begin
+        if (wr_ok && (reg_index == REG_CFG) && !cfg_reg[CFG_WR_PROTECT_BIT]) begin
             temp_cfg = apply_strobe(cfg_reg, PWDATA, PSTRB);
-            if (!cfg_reg[CFG_WR_PROTECT_BIT])
-                cfg_next = temp_cfg; 
-            else
-                cfg_next[CFG_WR_PROTECT_BIT] = temp_cfg[CFG_WR_PROTECT_BIT];
+            cfg_next = temp_cfg;
         end
     end
 
@@ -279,7 +281,7 @@ function automatic logic [DATA_WIDTH-1:0] apply_strobe (
     always_comb begin
         irq_status_next = irq_status_reg;
 
-        if (write_en && addr_valid && (reg_index == REG_IRQ_STATUS)) begin
+        if (wr_ok && (reg_index == REG_IRQ_STATUS)) begin
             if (PSTRB[0])
                 irq_status_next = irq_status_next & ~PWDATA[3:0];
         end
@@ -306,7 +308,7 @@ function automatic logic [DATA_WIDTH-1:0] apply_strobe (
             scratch_reg    <= '0;
             prescaler_reg  <= '0;
         end
-        else if (write_en && addr_valid) begin
+        else if (wr_ok) begin
             unique case (reg_index)
                 REG_PERIOD: begin
                     tmp_period = apply_strobe(DATA_WIDTH'(period_reg), PWDATA, PSTRB);
@@ -323,7 +325,7 @@ function automatic logic [DATA_WIDTH-1:0] apply_strobe (
                     scratch_reg <= apply_strobe(scratch_reg, PWDATA, PSTRB);
                 end
                 REG_IRQ_ENABLE: begin
-                    if (secure && PSTRB[0]) irq_enable_reg <= PWDATA[3:0];
+                    if (PSTRB[0]) irq_enable_reg <= PWDATA[3:0];
                 end
                 REG_PRESCALER: begin
                     if (PSTRB[0]) prescaler_reg <= PWDATA[7:0];
@@ -353,14 +355,12 @@ function automatic logic [DATA_WIDTH-1:0] apply_strobe (
             overflow_pulse      <= 1'b0;
             compare_match_pulse <= 1'b0;
             compare_hit         <= 1'b0;
-            pwm_state           <= 1'b0;
         end
         else if (soft_reset) begin
             counter_reg         <= '0;
             overflow_pulse      <= 1'b0;
             compare_match_pulse <= 1'b0;
             compare_hit         <= 1'b0;
-            pwm_state           <= 1'b0; 
         end
         else if (timer_enable) begin
             overflow_pulse      <= 1'b0;
@@ -371,7 +371,6 @@ function automatic logic [DATA_WIDTH-1:0] apply_strobe (
                     if (!compare_hit) begin
                         compare_match_pulse <= 1'b1;
                         compare_hit         <= 1'b1;
-                        if (mode_pwm) pwm_state <= ~pwm_state;
                     end
                 end
 
@@ -385,7 +384,7 @@ function automatic logic [DATA_WIDTH-1:0] apply_strobe (
                 end
             end
             
-            if (write_en && addr_valid && (reg_index == REG_COMPARE)) begin
+            if (wr_ok && (reg_index == REG_COMPARE)) begin
                 compare_hit <= 1'b0;
             end
         end
@@ -394,6 +393,15 @@ function automatic logic [DATA_WIDTH-1:0] apply_strobe (
             compare_match_pulse <= 1'b0;
             compare_hit         <= 1'b0; 
         end
+    end
+
+    always_ff @(posedge PCLK or negedge PRESETn) begin
+        if (!PRESETn)
+            pwm_state <= 1'b0;
+        else if (soft_reset)
+            pwm_state <= 1'b0;
+        else
+            pwm_state <= mode_pwm && timer_enable && (counter_reg < compare_reg);
     end
 
     assign timer_running = timer_enable && !soft_reset;
@@ -421,7 +429,7 @@ function automatic logic [DATA_WIDTH-1:0] apply_strobe (
             err_capture_reg[31]   <= 1'b1;
             err_capture_valid     <= 1'b1;
         end
-        else if (read_en && (reg_index == REG_ERR_CAPTURE)) begin
+        else if (rd_ok && (reg_index == REG_ERR_CAPTURE)) begin
             err_capture_reg   <= '0;
             err_capture_valid <= 1'b0;
         end
